@@ -75,7 +75,8 @@ rp = lambda v: uang(v, sim)
 tgl = lambda v: f"{v:%d %b %Y}"
 dua = lambda label, k, f: (label, f(j[k]), f(n[k]))
 JB = ["Jual", "Beli"]
-tabel("Produk", JB, [("Seri", a, b), ("Nominal", rp(nominal), rp(nominal))])
+tabel("Produk", JB, [("Seri", a, b), ("Nominal", rp(nominal), rp(nominal)),
+    ("Kupon p.a.", f"{data[a]['Kupon']:.3%}", f"{data[b]['Kupon']:.3%}")])
 tabel("Tanggal", JB, [
     ("Settlement", tgl(settle), tgl(settle)), dua("Kupon terakhir", "terakhir", tgl),
     dua("Kupon terdekat", "terdekat", tgl), dua("Jatuh tempo", "tempo", tgl)])
