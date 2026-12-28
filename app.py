@@ -3,7 +3,7 @@ from dateutil.relativedelta import relativedelta as rd
 import pandas as pd
 import streamlit as st
 from baca import gabung
-from nasabah import tampil
+from klien import tampil
 from rumus import hitung, top5
 
 st.set_page_config("Switching Obligasi", layout="centered")
