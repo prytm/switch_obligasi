@@ -51,7 +51,8 @@ opsi = [None] + [x / 10000 for x in range(10, 130, 5)]
 label = lambda x: "Default" if x is None else f"{x:.2%}"
 kiri, kanan = st.columns(2)
 a = kiri.selectbox("Jual", list(data))
-b = kanan.selectbox("Beli", list(data), index=1)
+st.session_state.setdefault("beli", list(data)[1])
+b = kanan.selectbox("Beli", list(data), key="beli")
 sim = MATA[data[a]["CCY"]]
 st.session_state.setdefault("nom", "1.000.000.000")
 kiri.text_input(f"Nominal ({sim}), jual = beli", key="nom", on_change=rapikan)
@@ -66,15 +67,20 @@ if data[a]["CCY"] != data[b]["CCY"] or a == b or min(data[a]["Jatuh Tempo"], dat
 j = hitung(data[a], "jual", nominal, settle, fbi_jual, harga_beli)
 n = hitung(data[b], "beli", nominal, settle, fbi_beli)
 
+include = st.toggle("Include accrued interest obligasi beli", value=True)
+beli_dibayar = n["total"] if include else n["total"] - n["accrued"]
 x, y = st.columns(2)
-kartu(x, "Sisa (+) / Nombok (-)", j["total"] - n["total"])
+kartu(x, "Sisa (+) / Nombok (-)", j["total"] - beli_dibayar)
 kartu(y, "Selisih kupon bersih / tahun", n["kupon_thn"] - j["kupon_thn"])
 
 persen = lambda v: f"{v:.2f}"
 rp = lambda v: uang(v, sim)
 tgl = lambda v: f"{v:%d %b %Y}"
 dua = lambda label, k, f: (label, f(j[k]), f(n[k]))
-JB = ["Jual", "Beli"]
+if not include:
+    st.warning(f"Accrued {uang(n['accrued'], sim)} belum masuk hitungan sisa/nombok. Nasabah tetap membayarnya terpisah."
+               .replace("$", chr(92) + "$"))
+JB = [f"Jual - {a}", f"Beli - {b}"]
 tabel("Produk", JB, [("Seri", a, b), ("Nominal", rp(nominal), rp(nominal)),
     ("Kupon p.a.", f"{data[a]['Kupon']:.3%}", f"{data[b]['Kupon']:.3%}")])
 tabel("Tanggal", JB, [
@@ -90,32 +96,41 @@ tabel("Biaya & pajak", JB, [
 
 jadwal_bayar = lambda p: "Bulanan" if p["Tipe"] == "RITEL" else "Per 6 bulan"
 warna = lambda v: "color: red" if v.startswith("-") else "color: green" if v.strip("RpUSA$0.") else ""
-tabel("Kupon bersih", ["Jual", "Beli", "Selisih"], [
+tabel("Kupon bersih", JB + ["Selisih"], [
     ("Dibayar", jadwal_bayar(data[a]), jadwal_bayar(data[b]), ""),
     *[(label, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k), rp((n["kupon_thn"] - j["kupon_thn"]) / k))
       for label, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))]], warna)
 st.caption("Periode yang beda dari jadwal bayar asli adalah rata-rata, bukan uang yang cair.")
 
+if st.toggle("Tampilkan fee based (internal, jangan di depan nasabah)", value=False):
+    fee_j, fee_b = nominal * j["fbi"], nominal * n["fbi"]
+    tabel("Fee based transaksi", JB + ["Total"], [
+        ("FBI (%)", f"{j['fbi']:.2%}", f"{n['fbi']:.2%}", ""),
+        ("Fee based", rp(fee_j), rp(fee_b), rp(fee_j + fee_b))])
+    st.caption("Perkiraan: nominal x FBI. Cocokkan dengan cara bank mengakui fee untuk RM.")
+
 st.subheader("Top 5 kandidat")
-include = st.radio("Accrued obligasi beli", ["Include", "Exclude"], horizontal=True) == "Include"
 tenor = st.number_input("Maks tambah tenor (tahun)", 0.0, value=3.0)
 hasil = top5(list(data.values()), data[a], j, nominal, settle, tenor, include)
 if not hasil:
     st.write("Tidak ada kandidat. Coba longgarkan tenor.")
     st.stop()
 
-st.caption("Centang kotak di kiri baris untuk lihat detail.")
+st.caption("Centang kotak di kiri baris: produk langsung masuk ke Beli di atas.")
+st.session_state.kandidat = [h["Produk"] for h in hasil]
+
+def pakai_kandidat():
+    baris = st.session_state.top.selection.rows
+    if baris:
+        st.session_state.beli = st.session_state.kandidat[baris[0]]
 df = pd.DataFrame(hasil)
 gaya = (df.style
         .format({"Kupon naik/thn": rp, "Sisa (+) / Nombok (-)": rp, "Accrued": rp, "Tambah tenor (thn)": "{:.1f}"})
         .map(lambda v: "color: green" if v > 0 else "color: red" if v < 0 else "",
              subset=["Kupon naik/thn", "Sisa (+) / Nombok (-)"]))
-pilih = st.dataframe(gaya, hide_index=True, on_select="rerun", selection_mode="single-row", key="top")
-baris_pilih = pilih.selection.rows
-if baris_pilih and baris_pilih[0] < len(hasil):
-    nama = hasil[baris_pilih[0]]["Produk"]
-    p = data[nama]
-    d = hitung(p, "beli", nominal, settle)
+st.dataframe(gaya, hide_index=True, on_select=pakai_kandidat, selection_mode="single-row", key="top")
+if b in st.session_state.kandidat:
+    nama, p, d = b, data[b], n
     ritel = p["Tipe"] == "RITEL"
     if ritel:
         jadwal = f"Setiap bulan, tanggal {p['Jatuh Tempo'].day}"
