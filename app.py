@@ -3,6 +3,7 @@ from dateutil.relativedelta import relativedelta as rd
 import pandas as pd
 import streamlit as st
 from baca import gabung
+from nasabah import tampil
 from rumus import hitung, top5
 
 st.set_page_config("Switching Obligasi", layout="centered")
@@ -69,6 +70,10 @@ n = hitung(data[b], "beli", nominal, settle, fbi_beli)
 
 include = st.toggle("Include accrued interest obligasi beli", value=True)
 beli_dibayar = n["total"] if include else n["total"] - n["accrued"]
+if st.radio("Halaman", ["Switching", "Untuk nasabah"], horizontal=True) == "Untuk nasabah":
+    tampil(data, a, b, j, n, nominal, settle, harga_beli, uang, tabel, sim)
+    st.stop()
+
 x, y = st.columns(2)
 kartu(x, "Sisa (+) / Nombok (-)", j["total"] - beli_dibayar)
 kartu(y, "Selisih kupon bersih / tahun", n["kupon_thn"] - j["kupon_thn"])
