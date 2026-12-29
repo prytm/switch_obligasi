@@ -3,8 +3,133 @@ from dateutil.relativedelta import relativedelta as rd
 import pandas as pd
 import streamlit as st
 from baca import gabung
-from klien import tampil
-from rumus import hitung, top5
+from calendar import monthrange
+from datetime import date
+from dateutil.relativedelta import relativedelta as rd
+
+# pajak, safekeeping p.a., biaya, kelipatan, day count (1=actual, 0=30/360)
+CCY = {"IDR": (0.10, 0.000111, 50000, 1_000_000, 1), "USD": (0, 0.000444, 10, 1000, 0),
+       "AUD": (0, 0.00025, 10, 1000, 1), "USD KORP": (0, 0.00066, 15, 1000, 0)}
+FBI = {("beli", True): .0075, ("beli", False): .01, ("jual", True): .0025, ("jual", False): .005}
+
+def kupon_dates(p, settle):
+    """(kupon terakhir, kupon terdekat)"""
+    mat = p["Jatuh Tempo"]
+    if p["Tipe"] == "RITEL":  # kupon bulanan
+        prev = settle + rd(day=mat.day)
+        if prev > settle:
+            prev = settle - rd(months=1) + rd(day=mat.day)
+        return prev, prev + rd(months=1)
+    eom = mat.day == monthrange(mat.year, mat.month)[1]
+    def at(k):
+        d = mat - rd(months=6 * k)
+        return d + rd(day=31) if eom else d
+    k = 0
+    while at(k) > settle:
+        k += 1
+    return at(k), at(k - 1)
+
+def days360(a, b):
+    d1 = min(a.day, 30)
+    d2 = 30 if b.day == 31 and d1 == 30 else b.day
+    return (b.year - a.year) * 360 + (b.month - a.month) * 30 + d2 - d1
+
+def hitung(p, sisi, nominal, settle, fbi=None, perolehan=None):
+    """sisi = 'beli' atau 'jual' (dari sudut nasabah)."""
+    ritel = p["Tipe"] == "RITEL"
+    tax, safe, fee, _, actual = CCY[p["Grup"]]
+    freq = 12 if ritel else 2
+    default = FBI[(sisi, ritel)]
+    fbi = default if fbi is None else fbi
+    prev, nxt = kupon_dates(p, settle)
+    frac = ((settle - prev).days / (nxt - prev).days / freq
+            if ritel or actual else days360(prev, settle) / 360)
+    accrued = nominal * p["Kupon"] * frac
+    pajak = safekeeping = gain = 0
+    if sisi == "beli":
+        harga = p["BUY (nasabah beli)"] + (fbi - default) * 100
+        total = nominal * harga / 100 + accrued + fee
+    else:
+        harga = p["SELL (nasabah jual)"] + (default - fbi) * 100
+        gain = nominal * (harga - (perolehan or harga)) / 100
+        total = (nominal * harga / 100 + accrued - tax * (accrued + max(0, gain))
+                 - nominal * safe * (settle - prev).days / 360 - fee)
+        pajak = tax * (accrued + max(0, gain))
+        safekeeping = nominal * safe * (settle - prev).days / 360
+    safe_periode = 1 / freq if p["CCY"] == "IDR" else (nxt - prev).days / 360
+    kupon_thn = (nominal * p["Kupon"] / freq * (1 - tax) - nominal * safe * safe_periode) * freq
+    return dict(pokok=nominal * harga / 100, biaya=fee, pajak=pajak, safekeeping=safekeeping, gain=gain, harga=harga, accrued=accrued, total=total, kupon_thn=kupon_thn,
+                terakhir=prev, terdekat=nxt, tempo=p["Jatuh Tempo"], fbi=fbi)
+
+def top5(produk, lama, jual, nominal, settle, maks_tenor=3, dengan_accrued=True):
+    hasil = []
+    for p in produk:
+        if (p["Produk"] == lama["Produk"] or p["CCY"] != lama["CCY"] or p["Jatuh Tempo"] <= settle
+                or not p["BUY (nasabah beli)"] > 0 or p["Kupon"] <= lama["Kupon"]):
+            continue
+        b = hitung(p, "beli", nominal, settle)
+        tambah = (p["Jatuh Tempo"] - lama["Jatuh Tempo"]).days / 365
+        kunci = "total" if dengan_accrued else "pokok"
+        sisa = jual[kunci] - b[kunci]
+        naik = b["kupon_thn"] - jual["kupon_thn"]
+        lolos = sisa >= 0
+        if lolos and naik > 0 and tambah <= maks_tenor:
+            hasil.append({"Produk": p["Produk"], "Kupon naik/thn": round(naik),
+                          "Tambah tenor (thn)": round(tambah, 1),
+                          "Sisa (+) / Nombok (-)": round(sisa), "Accrued": round(b["accrued"])})
+    return sorted(hasil, key=lambda x: -x["Kupon naik/thn"])[:5]
+
+
+def tampil(data, a, b, j, n, nominal, settle, bayar_asli, uang, sim):
+    rp = lambda v: uang(v, sim)
+    aman = lambda t: t.replace("$", chr(92) + "$")
+    tgl = lambda v: f"{v:%d %b %Y}"
+    lama, baru = data[a], data[b]
+    JB = [f"Jual - {a}", f"Beli - {b}"]
+    tempo = baru["Jatuh Tempo"]
+    tahun = (tempo - settle).days / 365
+
+    def blok(judul, kolom, baris):
+        with st.container(border=True):
+            st.markdown(f"**{judul}**")
+            st.table(pd.DataFrame([r[1:] for r in baris], columns=kolom, index=[r[0] for r in baris]))
+
+    blok("Harga & jatuh tempo", JB, [("Harga (%)", f"{j['harga']:.2f}", f"{n['harga']:.2f}"),
+                                     ("Jatuh tempo", tgl(lama["Jatuh Tempo"]), tgl(tempo))])
+    blok("Nominal", JB, [("Nominal beli (pokok)", rp(nominal), rp(nominal)),
+                         ("Nominal sekarang", rp(j["pokok"]), rp(nominal * baru["SELL (nasabah jual)"] / 100))])
+    blok("Kupon bersih", JB, [(t, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k))
+                              for t, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))])
+
+    step, freq = (1, 12) if baru["Tipe"] == "RITEL" else (6, 2)
+    tanggal = sorted(t for t in (tempo - rd(months=step * k) for k in range(800)) if t > settle)
+    per, N = round(n["kupon_thn"] / freq), len(tanggal)
+    pilih = range(1, N + 1) if N <= 4 else [1, 2, 3, None, N]
+    baris = [["..."] * 5 if i is None else
+             [str(i), f"{baru['Kupon']:.3%}", tgl(tanggal[i - 1]), rp(per), rp(per * i)] for i in pilih]
+    st.markdown(f"**Jadwal kupon {b}** · {tahun:.1f} tahun")
+    st.dataframe(pd.DataFrame(baris, columns=["Periode", "Kupon", "Tanggal", "Jumlah kupon", "Akumulasi"]),
+                 hide_index=True)
+
+    total = per * N
+    blok("Perhitungan sampai jatuh tempo", ["Nilai"], [
+        ("Pengembalian pokok", rp(nominal)), ("Total kupon", rp(total)),
+        ("Total kupon + pokok", rp(nominal + total))])
+    st.success(aman(f"Nominal penambahan (dari pokok)\n\n### {rp(total)}\n\n"
+                    f"{total / nominal:.2%} selama periode, {total / nominal / tahun:.2%} per tahun"))
+    kiri, kanan = st.columns(2)
+    with kiri:
+        blok("Dana", ["Nilai"], [("Modal", rp(j["total"])), ("Harga", rp(n["total"])),
+                                 ("Selisih", rp(j["total"] - n["total"]))])
+    with kanan:
+        blok("Kupon per bulan", ["Nilai"], [("Lama", rp(j["kupon_thn"] / 12)), ("Baru", rp(n["kupon_thn"] / 12)),
+                                            ("Selisih", rp((n["kupon_thn"] - j["kupon_thn"]) / 12))])
+    pajak = CCY[baru["Grup"]][0] * max(0, nominal - n["pokok"])
+    st.caption(aman(
+        f"Indikatif, asumsi dipegang sampai jatuh tempo. Yang dibayar sekarang {rp(bayar_asli)}; dibanding angka itu, "
+        f"tambahan bersih sekitar {rp(nominal + total - pajak - bayar_asli)} (perkiraan pajak diskon {rp(pajak)}). "
+        f"{'Untung' if j['gain'] >= 0 else 'Rugi'} harga dari {a}: {rp(abs(j['gain']))}."))
+
 
 st.set_page_config("Switching Obligasi", layout="centered")
 st.title("Switching obligasi")
@@ -50,6 +175,8 @@ with tab_switching:
         nilai = uang(x, sim).replace("$", chr(92) + "$")
         kotak(f"{judul}\n\n### {nilai}")
 
+    include = st.toggle("Include accrued interest", value=True)
+    atas = st.container()  # rekomendasi, diisi di bawah
     opsi = [None] + [x / 10000 for x in range(10, 130, 5)]
     label = lambda x: "Default" if x is None else f"{x:.2%}"
     kiri, kanan = st.columns(2)
@@ -64,41 +191,80 @@ with tab_switching:
     fbi_jual = kiri.selectbox("FBI jual", opsi, format_func=label)
     fbi_beli = kanan.selectbox("FBI beli", opsi, format_func=label)
 
-    if data[a]["CCY"] != data[b]["CCY"] or a == b or min(data[a]["Jatuh Tempo"], data[b]["Jatuh Tempo"]) <= settle:
-        st.error("Pilih dua produk berbeda, mata uang sama, dan belum jatuh tempo.")
-        st.stop()
-    j = hitung(data[a], "jual", nominal, settle, fbi_jual, harga_beli)
-    n = hitung(data[b], "beli", nominal, settle, fbi_beli)
-
-    include = st.toggle("Include accrued interest obligasi beli", value=True)
-    beli_dibayar = n["total"] if include else n["total"] - n["accrued"]
-    with tab_nasabah:
-        tampil(data, a, b, j, n, nominal, settle, harga_beli, uang, sim)
-
-    x, y = st.columns(2)
-    kartu(x, "Sisa (+) / Nombok (-)", j["total"] - beli_dibayar)
-    kartu(y, "Selisih kupon bersih / tahun", n["kupon_thn"] - j["kupon_thn"])
-
     persen = lambda v: f"{v:.2f}"
     rp = lambda v: uang(v, sim)
     tgl = lambda v: f"{v:%d %b %Y}"
-    dua = lambda label, k, f: (label, f(j[k]), f(n[k]))
+    j_asli = hitung(data[a], "jual", nominal, settle, fbi_jual, harga_beli)
+    n_asli = hitung(data[b], "beli", nominal, settle, fbi_beli)
+    # exclude: semua hitungan pokok lawan pokok
+    j, n = j_asli, n_asli
     if not include:
-        st.warning(f"Accrued {uang(n['accrued'], sim)} belum masuk hitungan sisa/nombok. Nasabah tetap membayarnya terpisah."
+        j, n = ({**h, "accrued": 0, "total": h["pokok"]} for h in (j_asli, n_asli))
+
+    with atas:
+        st.subheader("Top 5 kandidat")
+        tenor = st.number_input("Maks tambah tenor (tahun)", 0.0, value=3.0)
+        hasil = top5(list(data.values()), data[a], j_asli, nominal, settle, tenor, include)
+        if not hasil:
+            st.write("Tidak ada kandidat. Coba longgarkan tenor.")
+        if hasil:
+            st.caption("Centang kotak di kiri baris: produk langsung masuk ke Beli di atas.")
+            st.session_state.kandidat = [h["Produk"] for h in hasil]
+
+            def pakai_kandidat():
+                baris = st.session_state.top.selection.rows
+                if baris:
+                    st.session_state.beli = st.session_state.kandidat[baris[0]]
+            df = pd.DataFrame(hasil)
+            df["Tambah tenor (thn)"] = df["Tambah tenor (thn)"].map(lambda v: f"{v:.1f}".replace(".", ","))
+            gaya = (df.style
+                    .format({"Kupon naik/thn": rp, "Sisa (+) / Nombok (-)": rp, "Accrued": rp})
+                    .map(lambda v: "color: green" if v > 0 else "color: red" if v < 0 else "",
+                         subset=["Kupon naik/thn", "Sisa (+) / Nombok (-)"]))
+            st.dataframe(gaya, hide_index=True, on_select=pakai_kandidat, selection_mode="single-row", key="top")
+            if b in st.session_state.kandidat:
+                nama, p, d = b, data[b], n
+                ritel = p["Tipe"] == "RITEL"
+                if ritel:
+                    jadwal = f"Setiap bulan, tanggal {p['Jatuh Tempo'].day}"
+                else:
+                    bulan = sorted([d["terdekat"], d["terdekat"] + rd(months=6)], key=lambda t: t.month)
+                    jadwal = "Setiap 6 bulan: " + " dan ".join(f"{t:%d %b}" for t in bulan)
+                tabel(f"Detail {nama}", ["Nilai"], [
+                    ("Harga beli (%)", persen(d["harga"])), ("Total yang harus dibayar", rp(d["total"])),
+                    ("Accrued interest (sudah di total)", rp(d["accrued"]))])
+                tabel("Kupon", ["Nilai"], [
+                    ("Pembagian kupon", jadwal), ("Kupon terdekat", tgl(d["terdekat"])),
+                    ("Rata-rata per bulan", rp(d["kupon_thn"] / 12)), ("Per 6 bulan", rp(d["kupon_thn"] / 2)),
+                    ("Jatuh tempo", tgl(p["Jatuh Tempo"]))])
+    if data[a]["CCY"] != data[b]["CCY"] or a == b or min(data[a]["Jatuh Tempo"], data[b]["Jatuh Tempo"]) <= settle:
+        st.error("Pilih dua produk berbeda, mata uang sama, dan belum jatuh tempo.")
+        st.stop()
+    with tab_nasabah:
+        tampil(data, a, b, j, n, nominal, settle, n_asli["total"], uang, sim)
+
+    x, y = st.columns(2)
+    kartu(x, "Sisa (+) / Nombok (-)" + ("" if include else ", pokok saja"), j["total"] - n["total"])
+    kartu(y, "Selisih kupon bersih / tahun", n["kupon_thn"] - j["kupon_thn"])
+    if not include:
+        st.warning(f"Ini pokok lawan pokok. Uang riil (accrued, pajak, biaya): sisa/nombok {rp(j_asli['total'] - n_asli['total'])}."
                    .replace("$", chr(92) + "$"))
     JB = [f"Jual - {a}", f"Beli - {b}"]
-    tabel("Produk", JB, [("Seri", a, b), ("Nominal", rp(nominal), rp(nominal)),
-        ("Kupon p.a.", f"{data[a]['Kupon']:.3%}", f"{data[b]['Kupon']:.3%}")])
+    fee_j, fee_b = nominal * j["fbi"], nominal * n["fbi"]
+    tabel("Fee based (internal)", JB + ["Total"], [("Fee based", rp(fee_j), rp(fee_b), rp(fee_j + fee_b))])
+    dua = lambda label, k, f: (label, f(j[k]), f(n[k]))
+    tabel("Produk", JB, [("Nominal", rp(nominal), rp(nominal)),
+        ("Kupon p.a.", f"{data[a]['Kupon']:.3%}", f"{data[b]['Kupon']:.3%}"),
+        dua("Harga (%)", "harga", persen)])
     tabel("Tanggal", JB, [
         ("Settlement", tgl(settle), tgl(settle)), dua("Kupon terakhir", "terakhir", tgl),
         dua("Kupon terdekat", "terdekat", tgl), dua("Jatuh tempo", "tempo", tgl)])
-    tabel("Harga & FBI", JB, [
-        dua("Harga dipakai (%)", "harga", persen), dua("FBI dipakai", "fbi", "{:.2%}".format)])
-    tabel("Biaya & pajak", JB, [
-        dua("Nilai pokok", "pokok", rp), dua("Accrued interest", "accrued", rp),
-        dua("Biaya transaksi", "biaya", rp), dua("Capital gain / loss", "gain", rp),
-        dua("Pajak", "pajak", rp), dua("Safekeeping", "safekeeping", rp),
-        dua("Dana bersih / total bayar", "total", rp)])
+    biaya = [dua("Nilai pokok", "pokok", rp)]
+    if include:
+        biaya += [dua("Accrued interest", "accrued", rp), dua("Biaya transaksi", "biaya", rp),
+                  dua("Capital gain / loss", "gain", rp), dua("Pajak", "pajak", rp),
+                  dua("Safekeeping", "safekeeping", rp)]
+    tabel("Biaya & pajak", JB, biaya + [dua("Dana bersih / total bayar", "total", rp)])
 
     jadwal_bayar = lambda p: "Bulanan" if p["Tipe"] == "RITEL" else "Per 6 bulan"
     warna = lambda v: "color: red" if v.startswith("-") else "color: green" if v.strip("RpUSA$0.") else ""
@@ -107,46 +273,3 @@ with tab_switching:
         *[(label, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k), rp((n["kupon_thn"] - j["kupon_thn"]) / k))
           for label, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))]], warna)
     st.caption("Periode yang beda dari jadwal bayar asli adalah rata-rata, bukan uang yang cair.")
-
-    if st.toggle("Tampilkan fee based (internal, jangan di depan nasabah)", value=False):
-        fee_j, fee_b = nominal * j["fbi"], nominal * n["fbi"]
-        tabel("Fee based transaksi", JB + ["Total"], [
-            ("FBI (%)", f"{j['fbi']:.2%}", f"{n['fbi']:.2%}", ""),
-            ("Fee based", rp(fee_j), rp(fee_b), rp(fee_j + fee_b))])
-        st.caption("Perkiraan: nominal x FBI. Cocokkan dengan cara bank mengakui fee untuk RM.")
-
-    st.subheader("Top 5 kandidat")
-    tenor = st.number_input("Maks tambah tenor (tahun)", 0.0, value=3.0)
-    hasil = top5(list(data.values()), data[a], j, nominal, settle, tenor, include)
-    if not hasil:
-        st.write("Tidak ada kandidat. Coba longgarkan tenor.")
-        st.stop()
-
-    st.caption("Centang kotak di kiri baris: produk langsung masuk ke Beli di atas.")
-    st.session_state.kandidat = [h["Produk"] for h in hasil]
-
-    def pakai_kandidat():
-        baris = st.session_state.top.selection.rows
-        if baris:
-            st.session_state.beli = st.session_state.kandidat[baris[0]]
-    df = pd.DataFrame(hasil)
-    gaya = (df.style
-            .format({"Kupon naik/thn": rp, "Sisa (+) / Nombok (-)": rp, "Accrued": rp, "Tambah tenor (thn)": "{:.1f}"})
-            .map(lambda v: "color: green" if v > 0 else "color: red" if v < 0 else "",
-                 subset=["Kupon naik/thn", "Sisa (+) / Nombok (-)"]))
-    st.dataframe(gaya, hide_index=True, on_select=pakai_kandidat, selection_mode="single-row", key="top")
-    if b in st.session_state.kandidat:
-        nama, p, d = b, data[b], n
-        ritel = p["Tipe"] == "RITEL"
-        if ritel:
-            jadwal = f"Setiap bulan, tanggal {p['Jatuh Tempo'].day}"
-        else:
-            bulan = sorted([d["terdekat"], d["terdekat"] + rd(months=6)], key=lambda t: t.month)
-            jadwal = "Setiap 6 bulan: " + " dan ".join(f"{t:%d %b}" for t in bulan)
-        tabel(f"Detail {nama}", ["Nilai"], [
-            ("Harga beli (%)", persen(d["harga"])), ("Total yang harus dibayar", rp(d["total"])),
-            ("Accrued interest (sudah di total)", rp(d["accrued"]))])
-        tabel("Kupon", ["Nilai"], [
-            ("Pembagian kupon", jadwal), ("Kupon terdekat", tgl(d["terdekat"])),
-            ("Rata-rata per bulan", rp(d["kupon_thn"] / 12)), ("Per 6 bulan", rp(d["kupon_thn"] / 2)),
-            ("Jatuh tempo", tgl(p["Jatuh Tempo"]))])
