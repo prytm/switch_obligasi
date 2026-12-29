@@ -106,7 +106,7 @@ def tampil(data, a, b, j, n, nominal, settle, uang, sim, kartu):
         ("Nominal beli (pokok)", rp(nominal), rp(nominal)),
         ("Nominal sekarang", rp(j["pokok"]), rp(n["pokok"])),
         ("Accrued interest", rp(acc_j), rp(acc_b)),
-        ("Biaya & Pajak", rp(biaya_j), rp(biaya_b)),
+        ("Biaya & Pajak Kupon", rp(biaya_j), rp(biaya_b)),
         ("Nominal bersih", rp(bersih_j), rp(bersih_b))])
     blok("Kupon bersih", JB, [(t, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k))
                               for t, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))])
