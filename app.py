@@ -80,6 +80,10 @@ def top5(produk, lama, jual, nominal, settle, maks_tenor=3, dengan_accrued=True)
     return sorted(hasil, key=lambda x: -x["Kupon naik/thn"])[:5]
 
 
+def sisa_jt(tempo, settle):
+    return f"{(tempo - settle).days / 365:.1f} tahun".replace(".", ",")
+
+
 def tampil(data, a, b, j, n, nominal, settle, uang, sim, kartu):
     rp = lambda v: uang(v, sim)
     aman = lambda t: t.replace("$", chr(92) + "$")
@@ -101,13 +105,14 @@ def tampil(data, a, b, j, n, nominal, settle, uang, sim, kartu):
     bersih_j, bersih_b = j["pokok"] + acc_j - biaya_j, n["pokok"] + acc_b + biaya_b
 
     blok("Harga & jatuh tempo", JB, [("Harga (%)", f"{j['harga']:.2f}", f"{n['harga']:.2f}"),
-                                     ("Jatuh tempo", tgl(lama["Jatuh Tempo"]), tgl(tempo))])
+                                     ("Jatuh tempo", tgl(lama["Jatuh Tempo"]), tgl(tempo)),
+                                     ("Sisa jatuh tempo", sisa_jt(lama["Jatuh Tempo"], settle), sisa_jt(tempo, settle))])
     blok("Nominal", JB, [
         ("Nominal beli (pokok)", rp(nominal), rp(nominal)),
         ("Nominal sekarang", rp(j["pokok"]), rp(n["pokok"])),
         ("Accrued interest", rp(acc_j), rp(acc_b)),
-        ("Biaya & Pajak Kupon", rp(biaya_j), rp(biaya_b)),
-        ("Nominal bersih", rp(bersih_j), rp(bersih_b))])
+        ("Biaya & lain (jual: dipotong, beli: ditambah)", rp(biaya_j), rp(biaya_b)),
+        ("Nominal bersih (jual: diterima, beli: dibayar)", rp(bersih_j), rp(bersih_b))])
     blok("Kupon bersih", JB, [(t, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k))
                               for t, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))])
 
@@ -224,13 +229,14 @@ with tab_switching:
                 if baris:
                     st.session_state.beli = st.session_state.kandidat[baris[0]]
             df = pd.DataFrame(hasil)
+            df["Sisa jatem"] = [sisa_jt(data[h["Produk"]]["Jatuh Tempo"], settle) for h in hasil]
             df["Tambah tenor (thn)"] = df["Tambah tenor (thn)"].map(lambda v: f"{v:.1f}".replace(".", ","))
             gaya = (df.style
                     .format({"Kupon naik/thn": rp, "Sisa (+) / Nombok (-)": rp, "Accrued": rp})
                     .map(lambda v: "color: green" if v > 0 else "color: red" if v < 0 else "",
                          subset=["Kupon naik/thn", "Sisa (+) / Nombok (-)"]))
             st.dataframe(gaya, hide_index=True, on_select=pakai_kandidat, selection_mode="single-row", key="top",
-                         column_order=["Produk", "Tambah tenor (thn)", "Kupon naik/thn", "Sisa (+) / Nombok (-)"])
+                         column_order=["Produk", "Sisa jatem", "Tambah tenor (thn)", "Kupon naik/thn", "Sisa (+) / Nombok (-)"])
             if b in st.session_state.kandidat:
                 nama, p, d = b, data[b], n
                 ritel = p["Tipe"] == "RITEL"
@@ -245,7 +251,7 @@ with tab_switching:
                 tabel("Kupon", ["Nilai"], [
                     ("Pembagian kupon", jadwal), ("Kupon terdekat", tgl(d["terdekat"])),
                     ("Rata-rata per bulan", rp(d["kupon_thn"] / 12)), ("Per 6 bulan", rp(d["kupon_thn"] / 2)),
-                    ("Jatuh tempo", tgl(p["Jatuh Tempo"]))])
+                    ("Jatuh tempo", tgl(p["Jatuh Tempo"])), ("Sisa jatuh tempo", sisa_jt(p["Jatuh Tempo"], settle))])
     if data[a]["CCY"] != data[b]["CCY"] or a == b or min(data[a]["Jatuh Tempo"], data[b]["Jatuh Tempo"]) <= settle:
         st.error("Pilih dua produk berbeda, mata uang sama, dan belum jatuh tempo.")
         st.stop()
@@ -267,7 +273,8 @@ with tab_switching:
         dua("Harga (%)", "harga", persen)])
     tabel("Tanggal", JB, [
         ("Settlement", tgl(settle), tgl(settle)), dua("Kupon terakhir", "terakhir", tgl),
-        dua("Kupon terdekat", "terdekat", tgl), dua("Jatuh tempo", "tempo", tgl)])
+        dua("Kupon terdekat", "terdekat", tgl), dua("Jatuh tempo", "tempo", tgl),
+        ("Sisa jatuh tempo", sisa_jt(j["tempo"], settle), sisa_jt(n["tempo"], settle))])
     biaya = [dua("Nilai pokok", "pokok", rp)]
     if include:
         biaya += [dua("Accrued interest", "accrued", rp), dua("Biaya transaksi", "biaya", rp),
