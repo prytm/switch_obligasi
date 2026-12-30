@@ -113,8 +113,9 @@ def tampil(data, a, b, j, n, nominal, settle, uang, sim, kartu):
         ("Accrued interest", rp(acc_j), rp(acc_b)),
         ("Biaya & lain (jual: dipotong, beli: ditambah)", rp(biaya_j), rp(biaya_b)),
         ("Nominal bersih (jual: diterima, beli: dibayar)", rp(bersih_j), rp(bersih_b))])
-    blok("Kupon bersih", JB, [(t, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k))
-                              for t, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))])
+    blok("Kupon bersih", JB + ["Selisih"], [
+        (t, rp(j["kupon_thn"] / k), rp(n["kupon_thn"] / k), rp((n["kupon_thn"] - j["kupon_thn"]) / k))
+        for t, k in (("Per bulan", 12), ("Per 6 bulan", 2), ("Per tahun", 1))])
 
     step, freq = (1, 12) if baru["Tipe"] == "RITEL" else (6, 2)
     tanggal = sorted(t for t in (tempo - rd(months=step * k) for k in range(800)) if t > settle)
@@ -188,7 +189,7 @@ with tab_switching:
         nilai = uang(x, sim).replace("$", chr(92) + "$")
         kotak(f"{judul}\n\n### {nilai}")
 
-    include = st.sidebar.toggle("Include accrued interest", value=True)
+    rek_accrued = st.sidebar.toggle("Rekomendasi: include accrued interest", value=True)
     atas = st.sidebar.container()  # pane kiri: jatem + rekomendasi
     opsi = [None] + [x / 10000 for x in range(10, 130, 5)]
     label = lambda x: "Default" if x is None else f"{x:.2%}"
@@ -207,6 +208,7 @@ with tab_switching:
     persen = lambda v: f"{v:.2f}"
     rp = lambda v: uang(v, sim)
     tgl = lambda v: f"{v:%d %b %Y}"
+    include = st.toggle("Perhitungan: include accrued interest", value=True)
     j_asli = hitung(data[a], "jual", nominal, settle, fbi_jual, harga_beli)
     n_asli = hitung(data[b], "beli", nominal, settle, fbi_beli)
     # exclude: semua hitungan pokok lawan pokok
@@ -217,7 +219,7 @@ with tab_switching:
     with atas:
         st.subheader("Top 5 kandidat")
         tenor = st.number_input("Maks penambahan jatem (tahun)", 0.0, value=3.0)
-        hasil = top5(list(data.values()), data[a], j_asli, nominal, settle, tenor, include)
+        hasil = top5(list(data.values()), data[a], j_asli, nominal, settle, tenor, rek_accrued)
         if not hasil:
             st.write("Tidak ada kandidat. Coba longgarkan tenor.")
         if hasil:
@@ -280,7 +282,10 @@ with tab_switching:
         biaya += [dua("Accrued interest", "accrued", rp), dua("Biaya transaksi", "biaya", rp),
                   dua("Capital gain / loss", "gain", rp), dua("Pajak", "pajak", rp),
                   dua("Safekeeping", "safekeeping", rp)]
-    tabel("Biaya & pajak", JB, biaya + [dua("Dana bersih / total bayar", "total", rp)])
+    if not include:
+        biaya += [dua("Total pokok saja", "total", rp)]
+    biaya += [("Dana bersih (jual: diterima, beli: dibayar)", rp(j_asli["total"]), rp(n_asli["total"]))]
+    tabel("Biaya & pajak", JB, biaya)
 
     jadwal_bayar = lambda p: "Bulanan" if p["Tipe"] == "RITEL" else "Per 6 bulan"
     warna = lambda v: "color: red" if v.startswith("-") else "color: green" if v.strip("RpUSA$0.") else ""
