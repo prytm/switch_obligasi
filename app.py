@@ -73,6 +73,7 @@ def top5(produk, lama, jual, nominal, settle, maks_tenor=3, dengan_accrued=True)
         sisa = jual[kunci] - b[kunci]
         naik = b["kupon_thn"] - jual["kupon_thn"]
         lolos = sisa >= 0
+        sisa = jual["total"] - b["total"]  # yang ditampilkan selalu dana bersih
         if lolos and naik > 0 and tambah <= maks_tenor:
             hasil.append({"Produk": p["Produk"], "Kupon naik/thn": round(naik),
                           "Tambah tenor (thn)": round(tambah, 1),
