@@ -241,7 +241,7 @@ with tab_switching:
             st.dataframe(gaya, hide_index=True, on_select=pakai_kandidat, selection_mode="single-row", key="top",
                          column_order=["Produk", "Sisa jatem", "Tambah tenor (thn)", "Kupon naik/thn", "Sisa (+) / Nombok (-)"])
             if b in st.session_state.kandidat:
-                nama, p, d = b, data[b], n
+                nama, p, d = b, data[b], n_asli  # detail ikut toggle pane kiri
                 ritel = p["Tipe"] == "RITEL"
                 if ritel:
                     jadwal = f"Setiap bulan, tanggal {p['Jatuh Tempo'].day}"
@@ -249,8 +249,8 @@ with tab_switching:
                     bulan = sorted([d["terdekat"], d["terdekat"] + rd(months=6)], key=lambda t: t.month)
                     jadwal = "Setiap 6 bulan: " + " dan ".join(f"{t:%d %b}" for t in bulan)
                 tabel(f"Detail {nama}", ["Nilai"], [
-                    ("Harga beli (%)", persen(d["harga"])), ("Total yang harus dibayar", rp(d["total"])),
-                    ("Accrued interest (sudah di total)", rp(d["accrued"]))])
+                    ("Harga beli (%)", persen(d["harga"])), ("Total yang harus dibayar" if rek_accrued else "Total tanpa accrued", rp(d["total"] if rek_accrued else d["total"] - d["accrued"])),
+                    ("Accrued interest (sudah di total)" if rek_accrued else "Accrued interest (dibayar terpisah)", rp(d["accrued"]))])
                 tabel("Kupon", ["Nilai"], [
                     ("Pembagian kupon", jadwal), ("Kupon terdekat", tgl(d["terdekat"])),
                     ("Rata-rata per bulan", rp(d["kupon_thn"] / 12)), ("Per 6 bulan", rp(d["kupon_thn"] / 2)),
